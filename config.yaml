@@ -1,0 +1,56 @@
+# =============================================================================
+# Multi-Agent Code Reviewer — Configuration
+# =============================================================================
+
+# LLM Settings
+llm:
+  model_id: "us.anthropic.claude-sonnet-4-6"
+  temperature: 0.2
+  max_tokens: 8192
+  read_timeout_seconds: 300
+
+# AWS Settings
+aws:
+  region: "us-east-1"
+  profile: "default"
+
+# Review Settings
+review:
+  max_file_size_lines: 1000
+  max_files_per_review: 20
+  ignored_patterns:
+    - "*.lock"
+    - "*.min.js"
+    - "*.min.css"
+    - "node_modules/*"
+    - ".venv/*"
+    - "__pycache__/*"
+    - "*.pyc"
+    - "dist/*"
+    - "build/*"
+
+# Agent Configuration
+agents:
+  security:
+    enabled: true
+    severity_threshold: "info"    # info, low, medium, high, critical
+  performance:
+    enabled: true
+    severity_threshold: "info"
+  architecture:
+    enabled: true
+    severity_threshold: "info"
+
+# Output Settings
+output:
+  format: "terminal"             # terminal, json, markdown, github
+  show_agent_reasoning: true
+  max_findings_per_agent: 10
+
+# GitHub Integration (Phase 2)
+github:
+  enabled: false
+  webhook_secret: ""
+  post_inline_comments: true
+  post_summary_comment: true
+  block_on_critical: true

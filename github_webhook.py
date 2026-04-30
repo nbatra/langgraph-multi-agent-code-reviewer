@@ -1,0 +1,171 @@
+"""
+GitHub Webhook Server — Listens for PR events and triggers reviews.
+
+Runs as a FastAPI server. GitHub sends webhooks on PR open/synchronize events.
+The server fetches the PR diff, runs the multi-agent review, and posts results
+as PR comments using the `gh` CLI.
+
+Usage:
+    uv run uvicorn github_webhook:app --port 8000
+    # Then configure GitHub webhook to point to http://<host>:8000/webhook
+"""
+
+import hashlib
+import hmac
+import json
+import subprocess
+import tempfile
+from pathlib import Path
+
+from fastapi import FastAPI, Header, HTTPException, Request
+
+from config import CONFIG
+from workflow import compile_workflow
+from display import console
+
+app = FastAPI(title="Multi-Agent Code Reviewer")
+
+WEBHOOK_SECRET = CONFIG["github"].get("webhook_secret", "")
+
+
+def _verify_signature(payload: bytes, signature: str | None) -> bool:
+    if not WEBHOOK_SECRET:
+        return True
+    if not signature:
+        return False
+    expected = "sha256=" + hmac.new(
+        WEBHOOK_SECRET.encode(), payload, hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected, signature)
+
+
+@app.post("/webhook")
+async def handle_webhook(
+    request: Request,
+    x_hub_signature_256: str | None = Header(None),
+    x_github_event: str | None = Header(None),
+):
+    payload = await request.body()
+
+    if not _verify_signature(payload, x_hub_signature_256):
+        raise HTTPException(status_code=401, detail="Invalid signature")
+
+    if x_github_event != "pull_request":
+        return {"status": "ignored", "reason": f"event type: {x_github_event}"}
+
+    data = json.loads(payload)
+    action = data.get("action")
+
+    if action not in ("opened", "synchronize", "reopened"):
+        return {"status": "ignored", "reason": f"action: {action}"}
+
+    pr = data["pull_request"]
+    repo_full_name = data["repository"]["full_name"]
+    pr_number = pr["number"]
+    base_ref = pr["base"]["sha"]
+    head_ref = pr["head"]["sha"]
+    clone_url = data["repository"]["clone_url"]
+
+    console.print(f"[bold]Review triggered:[/bold] {repo_full_name}#{pr_number}")
+
+    review_result = await _run_review(clone_url, base_ref, head_ref, repo_full_name, pr_number)
+
+    return {"status": "review_complete", "verdict": review_result.get("summary", {}).get("verdict")}
+
+
+async def _run_review(
+    clone_url: str,
+    base_ref: str,
+    head_ref: str,
+    repo_full_name: str,
+    pr_number: int,
+) -> dict:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        subprocess.run(
+            ["git", "clone", "--depth=50", clone_url, tmpdir],
+            capture_output=True, text=True, timeout=120,
+        )
+        subprocess.run(
+            ["git", "fetch", "origin", base_ref, head_ref],
+            cwd=tmpdir, capture_output=True, text=True, timeout=60,
+        )
+
+        workflow_app = compile_workflow()
+        result = workflow_app.invoke({
+            "repo_path": tmpdir,
+            "base_ref": base_ref,
+            "head_ref": head_ref,
+            "diff": "",
+            "changed_files": [],
+            "security_findings": [],
+            "performance_findings": [],
+            "architecture_findings": [],
+            "coordinated_review": {},
+        })
+
+    review = result.get("coordinated_review", {})
+
+    if CONFIG["github"].get("post_summary_comment"):
+        _post_pr_comment(repo_full_name, pr_number, review)
+
+    return review
+
+
+def _post_pr_comment(repo_full_name: str, pr_number: int, review: dict):
+    summary = review.get("summary", {})
+    findings = review.get("findings", [])
+    praise = review.get("praise", [])
+    action_items = review.get("action_items", [])
+
+    verdict = summary.get("verdict", "unknown").upper()
+    headline = summary.get("headline", "")
+
+    body_lines = [
+        f"## Code Review: {verdict}",
+        "",
+        f"**{headline}**",
+        "",
+        f"| Critical | High | Medium | Low | Total |",
+        f"|----------|------|--------|-----|-------|",
+        f"| {summary.get('critical', 0)} | {summary.get('high', 0)} | {summary.get('medium', 0)} | {summary.get('low', 0)} | {summary.get('total_findings', 0)} |",
+        "",
+    ]
+
+    if findings:
+        body_lines.append("### Findings")
+        body_lines.append("")
+        for f in findings[:10]:
+            sev = f.get("severity", "").upper()
+            body_lines.append(
+                f"- **[{sev}]** `{f.get('file', '?')}:{f.get('line', '?')}` — {f.get('title', '')}"
+            )
+            if f.get("suggestion"):
+                body_lines.append(f"  - *Suggestion:* {f['suggestion']}")
+        body_lines.append("")
+
+    if praise:
+        body_lines.append("### Positive Feedback")
+        for p in praise:
+            body_lines.append(f"- {p}")
+        body_lines.append("")
+
+    if action_items:
+        body_lines.append("### Action Items")
+        for item in action_items:
+            body_lines.append(f"- {item}")
+        body_lines.append("")
+
+    body_lines.append("---")
+    body_lines.append("*Generated by Multi-Agent Code Reviewer (Security + Performance + Architecture)*")
+
+    body = "\n".join(body_lines)
+
+    subprocess.run(
+        ["gh", "pr", "comment", str(pr_number), "--repo", repo_full_name, "--body", body],
+        capture_output=True, text=True, timeout=30,
+    )
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
