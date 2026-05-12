@@ -273,3 +273,10 @@ langgraph-multi-agent-code-reviewer/
 - **Click** - CLI argument parsing
 - **FastAPI** - GitHub webhook server
 - **boto3** - AWS SDK for Bedrock access
+
+<details>
+<summary>Keywords</summary>
+
+LangGraph, Multi-Agent System, Code Review Automation, Fan-Out Fan-In, Parallel Agents, LLM Agents, Claude, AWS Bedrock, Tool Calling, Agentic AI, Security Analysis, OWASP Top 10, Performance Analysis, Architecture Review, SOLID Principles, Static Analysis, Automated Code Review, GitHub Webhook, Pull Request Review, LangChain, StateGraph, FastAPI, CLI Tool, Git Diff Analysis, Code Quality, Software Engineering, DevOps, CI/CD Integration, Python, Coordinator Pattern, Agent Orchestration
+
+</details>
